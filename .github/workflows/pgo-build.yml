@@ -16,12 +16,7 @@ on:
         default: ""
         type: string
       variants:
-        description: "Comma-separated CPU variants, or 'all'"
-        required: true
-        default: "all"
-        type: string
-      platforms:
-        description: "Comma-separated platforms, or 'all' (linux-x64, windows-x64, windows-arm64, macos-arm64)"
+        description: "Comma-separated CPU variants, or 'all' (znver2, x86-64-v3+znver3)"
         required: true
         default: "all"
         type: string
@@ -49,9 +44,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix_linux: ${{ steps.resolve.outputs.matrix_linux }}
-      matrix_macos: ${{ steps.resolve.outputs.matrix_macos }}
-      matrix_windows_x64: ${{ steps.resolve.outputs.matrix_windows_x64 }}
-      matrix_windows_arm64: ${{ steps.resolve.outputs.matrix_windows_arm64 }}
       tag: ${{ steps.resolve.outputs.tag }}
       sha: ${{ steps.resolve.outputs.sha }}
       title: ${{ steps.resolve.outputs.title }}
@@ -62,14 +54,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Resolve commit, tag and build matrices
+      - name: Resolve commit, tag and build matrix
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           REPO_INPUT: ${{ inputs.source_repo }}
           REF_INPUT: ${{ inputs.source_ref }}
           VARIANTS_INPUT: ${{ inputs.variants }}
-          PLATFORMS_INPUT: ${{ inputs.platforms }}
           TAG_INPUT: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
@@ -94,69 +85,12 @@ jobs:
 
           declare -A arch=(
             [znver2]="-march=znver2 -mtune=znver2"
-            ["x86-64-v3+znver2"]="-march=x86-64-v3 -mtune=znver2 -mno-gather"
-            ["icelake-server+znver5"]="-march=icelake-server -mtune=znver5 -mprefer-vector-width=512"
-            ["armv8.7-a+crypto+sm4+sha3+fp16+sve+sve2+oryon-1"]="-march=armv8.7-a+crypto+sm4+sha3+fp16+sve+sve2 -mtune=oryon-1"
-            ["armv8.5-a+simd+crypto+apple-m3"]="-march=armv8.5-a+simd+crypto -mtune=apple-m3"
+            ["x86-64-v3+znver3"]="-march=x86-64-v3 -mtune=znver3 -mno-gather"
           )
-          declare -A runner=(
-            [linux-x64]=ubuntu-latest
-            [windows-x64]=windows-latest
-            [windows-arm64]=windows-11-arm
-            [macos-arm64]=macos-latest
-          )
-          declare -A label=(
-            [linux-x64]=Linux_x86-64
-            [windows-x64]=Windows_x86-64
-            [windows-arm64]=Windows_arm64
-            [macos-arm64]=macOS_arm64
-          )
-          declare -A platform_name=(
-            [linux-x64]=Linux
-            [windows-x64]=Windows
-            [windows-arm64]=Windows
-            [macos-arm64]=macOS
-          )
-          declare -A platform_arch=(
-            [linux-x64]=x86-64
-            [windows-x64]=x86-64
-            [windows-arm64]=arm64
-            [macos-arm64]=arm64
-          )
-          x86_variants=("icelake-server+znver5" znver2 "x86-64-v3+znver2")
-          win_arm_variants=("armv8.7-a+crypto+sm4+sha3+fp16+sve+sve2+oryon-1")
-          mac_arm_variants=("armv8.5-a+simd+crypto+apple-m3")
+          x86_variants=(znver2 "x86-64-v3+znver3")
 
-          common_cflags="-DNDEBUG -O3 -fno-stack-protector -fno-sanitize=all -fno-dwarf2-cfi-asm -Wno-deprecated"
-          linux_cflags="$common_cflags -fno-semantic-interposition -fno-stack-clash-protection -fno-pic -fno-pie -flto=thin -fwhole-program-vtables"
-          darwin_cflags="$common_cflags -flto=full -fwhole-program-vtables"
-          windows_cflags="$common_cflags -flto=full -fwhole-program-vtables"
+          linux_cflags="-DNDEBUG -O3 -fno-stack-protector -fno-sanitize=all -fno-dwarf2-cfi-asm -Wno-deprecated -fno-semantic-interposition -fno-stack-clash-protection -fno-pic -fno-pie -flto=thin -fwhole-program-vtables"
           linux_ldflags="-fuse-ld=lld --rtlib=compiler-rt -Wl,-O3 -Wl,--as-needed -Wl,--gc-sections -Wl,--icf=all -Wl,--strip-all -Wl,-z,norelro -Wl,--build-id=none -Wl,--relax -Wl,-z,noseparate-code -Wl,-znow -flto=thin -fwhole-program-vtables -Wl,--lto-O3"
-          darwin_ldflags="-fuse-ld=lld --rtlib=compiler-rt -Wl,-O3 -flto=full -fwhole-program-vtables -Wl,--lto-O3"
-          windows_ldflags="-fuse-ld=lld -flto=full -fwhole-program-vtables"
-
-          all_platforms=(windows-x64 windows-arm64 linux-x64 macos-arm64)
-          platforms=()
-          IFS=',' read -ra raw_platforms <<< "$PLATFORMS_INPUT"
-          for raw in "${raw_platforms[@]}"; do
-            p="${raw//[[:space:]]/}"
-            [ -n "$p" ] || continue
-            if [ "$p" = "all" ]; then
-              platforms=("${all_platforms[@]}")
-              break
-            fi
-            case "$p" in
-              linux-x64 | windows-x64 | windows-arm64 | macos-arm64) platforms+=("$p") ;;
-              *)
-                echo "::error::unknown platform '$p'; known platforms: ${all_platforms[*]}"
-                exit 1
-                ;;
-            esac
-          done
-          if [ ${#platforms[@]} -eq 0 ]; then
-            echo "::error::no platforms selected"
-            exit 1
-          fi
 
           want_all=0
           wanted=()
@@ -180,50 +114,7 @@ jobs:
           fi
 
           linux_json='[]'
-          macos_json='[]'
-          win_x64_json='[]'
-          win_arm_json='[]'
-          table=""
-          declare -A variants_by_platform=()
-
-          add_entry() {
-            local platform="$1" name="$2"
-            local base link msvc entry display
-            display="${name%+*}"
-            if [ "$display" != "$name" ]; then
-              display="$display + ${name##*+}"
-            fi
-            case "$platform" in
-              linux-x64)
-                base="$linux_cflags" link="$linux_ldflags" msvc=""
-                ;;
-              macos-arm64)
-                base="$darwin_cflags" link="$darwin_ldflags" msvc=""
-                ;;
-              windows-x64)
-                base="$windows_cflags" link="$windows_ldflags" msvc="x64"
-                ;;
-              windows-arm64)
-                base="$windows_cflags" link="$windows_ldflags" msvc="arm64"
-                ;;
-            esac
-            entry="$(jq -cn \
-              --arg name "$name" --arg arch "${arch[$name]}" \
-              --arg runner "${runner[$platform]}" --arg label "${label[$platform]}" \
-              --arg base "$base" --arg link "$link" --arg msvc "$msvc" \
-              '{name: $name, arch: $arch, runner: $runner, label: $label, base: $base, link: $link, msvc: $msvc}')"
-            case "$platform" in
-              linux-x64) linux_json="$(jq -c --argjson e "$entry" '. + [$e]' <<< "$linux_json")" ;;
-              macos-arm64) macos_json="$(jq -c --argjson e "$entry" '. + [$e]' <<< "$macos_json")" ;;
-              windows-x64) win_x64_json="$(jq -c --argjson e "$entry" '. + [$e]' <<< "$win_x64_json")" ;;
-              windows-arm64) win_arm_json="$(jq -c --argjson e "$entry" '. + [$e]' <<< "$win_arm_json")" ;;
-            esac
-            if [ -z "${variants_by_platform[$platform]:-}" ]; then
-              variants_by_platform[$platform]="\`$display\`"
-            else
-              variants_by_platform[$platform]+=", \`$display\`"
-            fi
-          }
+          variants_display=""
 
           select_variants() {
             local d r
@@ -241,34 +132,31 @@ jobs:
             done
           }
 
-          for platform in "${platforms[@]}"; do
-            case "$platform" in
-              linux-x64 | windows-x64) defaults=("${x86_variants[@]}") ;;
-              windows-arm64) defaults=("${win_arm_variants[@]}") ;;
-              macos-arm64) defaults=("${mac_arm_variants[@]}") ;;
-            esac
-            mapfile -t selected < <(select_variants "${defaults[@]}")
-            for name in "${selected[@]}"; do
-              add_entry "$platform" "$name"
-            done
-          done
-
-          for platform in "${platforms[@]}"; do
-            [ -n "${variants_by_platform[$platform]:-}" ] || continue
-            table+="| ${platform_name[$platform]} | ${platform_arch[$platform]} | ${variants_by_platform[$platform]} |"$'\n'
-          done
-
-          emit_matrix() {
-            if [ "$2" = "[]" ]; then
-              echo "$1=" >> "$GITHUB_OUTPUT"
-            else
-              echo "$1=$(jq -c '{include: .}' <<< "$2")" >> "$GITHUB_OUTPUT"
+          mapfile -t selected < <(select_variants "${x86_variants[@]}")
+          for name in "${selected[@]}"; do
+            display="${name%+*}"
+            if [ "$display" != "$name" ]; then
+              display="$display + ${name##*+}"
             fi
-          }
-          emit_matrix matrix_linux "$linux_json"
-          emit_matrix matrix_macos "$macos_json"
-          emit_matrix matrix_windows_x64 "$win_x64_json"
-          emit_matrix matrix_windows_arm64 "$win_arm_json"
+            entry="$(jq -cn \
+              --arg name "$name" \
+              --arg arch "${arch[$name]}" \
+              --arg base "$linux_cflags" \
+              --arg link "$linux_ldflags" \
+              '{name: $name, arch: $arch, base: $base, link: $link}')"
+            linux_json="$(jq -c --argjson e "$entry" '. + [$e]' <<< "$linux_json")"
+            if [ -z "$variants_display" ]; then
+              variants_display="\`$display\`"
+            else
+              variants_display+=", \`$display\`"
+            fi
+          done
+
+          if [ "$linux_json" = "[]" ]; then
+            echo "matrix_linux=" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix_linux=$(jq -c '{include: .}' <<< "$linux_json")" >> "$GITHUB_OUTPUT"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "title=libavif $date ${sha:0:9}" >> "$GITHUB_OUTPUT"
@@ -281,20 +169,19 @@ jobs:
             if [ "$source_ref" != "$sha" ]; then
               ref_note=" (ref \`$source_ref\`)"
             fi
-            echo "PGO + LTO optimized static builds of libavif, built from \`$source_repo@$sha\`$ref_note."
+            echo "PGO + ThinLTO optimized static Linux x86-64 builds of libavif, built from \`$source_repo@$sha\`$ref_note."
             echo
             echo "Each archive contains \`avifenc\`, \`avifdec\`, \`avifgainmaputil\` and \`BUILD-INFO.txt\`."
             echo "Encoders/decoders are built from source (libaom, dav1d and SVT-AV1, all statically linked)."
-            echo "Optimization: clang, LTO (ThinLTO on Linux, FullLTO elsewhere) and PGO."
+            echo "Optimization: clang, ThinLTO and PGO."
             echo
             echo "| Platform | Architecture | Variant |"
             echo "| --- | --- | --- |"
-            printf '%s' "$table"
+            echo "| Linux | x86-64 | $variants_display |"
             echo
-            echo "On x86-64, try \`icelake-server+znver5\` (AVX-512) first, then \`znver2\` (AVX2), then \`x86-64-v3+znver2\` (any AVX2 CPU)."
-            echo "On arm64 there is one build per platform. \`armv8.5-a+simd+crypto\` is tuned for Apple Silicon on macOS, and \`armv8.7-a+crypto+sm4+sha3+fp16+sve+sve2\` is tuned for \`oryon-1\` on Windows."
+            echo "Try \`znver2\` first on AMD Zen 2+ CPUs, or \`x86-64-v3+znver3\` on any x86-64-v3 (AVX2) CPU."
             echo
-            echo "If a variant crashes with an illegal instruction on startup, your CPU lacks the required features; use the next variant in the list."
+            echo "If a variant crashes with an illegal instruction on startup, your CPU lacks the required features; use \`x86-64-v3+znver3\`."
             echo
             echo "Availability varies per run. A variant is only built when the runner assigned to it supports that variant's instructions. If an asset is missing, the build was skipped on that runner."
             echo
@@ -318,7 +205,6 @@ jobs:
             --title "$TITLE" \
             --notes-file "$RUNNER_TEMP/release-notes.md"
 
-
   build-linux:
     name: Linux_x86-64
     needs: prepare
@@ -326,12 +212,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
-      NAME: ""
       PLATFORM_LABEL: Linux_x86-64
-      ARCH_FLAGS: ""
-      FALLBACK_ARCH: ""
-      BASE_OPT: ""
-      LINK_OPT: ""
       SOURCE: ${{ needs.prepare.outputs.source_repo }}@${{ needs.prepare.outputs.sha }}
       AOM_PIN: ${{ needs.prepare.outputs.aom_sha }}
       SVT_PIN: ${{ needs.prepare.outputs.svt_sha }}
@@ -367,11 +248,11 @@ jobs:
           failed=()
           built_any=false
           while IFS= read -r entry; do
-            export NAME="$(jq -r .name <<< "$entry")"
-            export ARCH_FLAGS="$(jq -r .arch <<< "$entry")"
-            export BASE_OPT="$(jq -r .base <<< "$entry")"
-            export LINK_OPT="$(jq -r .link <<< "$entry")"
-            export FALLBACK_ARCH="$(jq -r .fallback <<< "$entry")"
+            NAME="$(jq -r .name <<< "$entry")"
+            ARCH_FLAGS="$(jq -r .arch <<< "$entry")"
+            BASE_OPT="$(jq -r .base <<< "$entry")"
+            LINK_OPT="$(jq -r .link <<< "$entry")"
+            export NAME ARCH_FLAGS BASE_OPT LINK_OPT
             rc=0
             bash scripts/build-libavif.sh || rc=$?
             case "$rc" in
@@ -399,281 +280,8 @@ jobs:
           if-no-files-found: error
       - name: Upload to release
         if: ${{ inputs.publish_release && steps.build.outputs.built_any == 'true' }}
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: gh release upload "$TAG" "$RUNNER_TEMP"/libavif-pgo/out/*/*/*.tar.xz --clobber
 
-  build-macos:
-    name: macOS_arm64
-    needs: prepare
-    if: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.matrix_macos != '' }}
-    runs-on: macos-latest
-    timeout-minutes: 240
-    env:
-      NAME: ""
-      PLATFORM_LABEL: macOS_arm64
-      ARCH_FLAGS: ""
-      FALLBACK_ARCH: ""
-      BASE_OPT: ""
-      LINK_OPT: ""
-      SOURCE: ${{ needs.prepare.outputs.source_repo }}@${{ needs.prepare.outputs.sha }}
-      AOM_PIN: ${{ needs.prepare.outputs.aom_sha }}
-      SVT_PIN: ${{ needs.prepare.outputs.svt_sha }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ needs.prepare.outputs.source_repo }}
-          ref: ${{ needs.prepare.outputs.sha }}
-          path: source
-          persist-credentials: false
-      - name: Apply patches
-        run: bash scripts/apply-patches.sh source
-      - name: Install LLVM
-        run: |
-          set -euo pipefail
-          brew install llvm lld
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-      - name: Install build dependencies
-        run: |
-          set -euo pipefail
-          for pkg in meson ninja cmake nasm; do
-            command -v "$pkg" >/dev/null 2>&1 || brew install "$pkg"
-          done
-      - uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/libavif-pgo/images
-          key: libavif-pgo-images-kodak-v1
-      - name: Select LLVM archiver
-        run: |
-          set -euo pipefail
-          llvm_bin="$(brew --prefix llvm)/bin"
-          {
-            echo "CMAKE_AR=$llvm_bin/llvm-ar"
-            echo "CMAKE_RANLIB=$llvm_bin/llvm-ranlib"
-          } >> "$GITHUB_ENV"
-      - name: Build
-        id: build
-        env:
-          MATRIX: ${{ needs.prepare.outputs.matrix_macos }}
-        run: |
-          set -euo pipefail
-          failed=()
-          built_any=false
-          while IFS= read -r entry; do
-            export NAME="$(jq -r .name <<< "$entry")"
-            export ARCH_FLAGS="$(jq -r .arch <<< "$entry")"
-            export BASE_OPT="$(jq -r .base <<< "$entry")"
-            export LINK_OPT="$(jq -r .link <<< "$entry")"
-            export FALLBACK_ARCH="$(jq -r .fallback <<< "$entry")"
-            rc=0
-            bash scripts/build-libavif.sh || rc=$?
-            case "$rc" in
-              0)
-                built_any=true
-                echo "built $NAME"
-                ;;
-              77)
-                echo "::notice::variant $NAME skipped (runner CPU unsupported)"
-                ;;
-              *)
-                echo "::error::variant $NAME failed (exit $rc)"
-                failed+=("$NAME")
-                ;;
-            esac
-          done < <(jq -c '.include[]' <<< "$MATRIX")
-          echo "built_any=$built_any" >> "$GITHUB_OUTPUT"
-          [ ${#failed[@]} -eq 0 ] || exit 1
-      - name: Upload workflow artifacts
-        if: ${{ steps.build.outputs.built_any == 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: libavif-macos-arm64
-          path: ${{ runner.temp }}/libavif-pgo/out/*/*/*
-          if-no-files-found: error
-      - name: Upload to release
-        if: ${{ inputs.publish_release && steps.build.outputs.built_any == 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP"/libavif-pgo/out/*/*/*.tar.xz --clobber
-
-  build-windows-x64:
-    name: Windows_x86-64
-    needs: prepare
-    if: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.matrix_windows_x64 != '' }}
-    runs-on: windows-latest
-    timeout-minutes: 240
-    env:
-      NAME: ""
-      PLATFORM_LABEL: Windows_x86-64
-      ARCH_FLAGS: ""
-      FALLBACK_ARCH: ""
-      BASE_OPT: ""
-      LINK_OPT: ""
-      SOURCE: ${{ needs.prepare.outputs.source_repo }}@${{ needs.prepare.outputs.sha }}
-      AOM_PIN: ${{ needs.prepare.outputs.aom_sha }}
-      SVT_PIN: ${{ needs.prepare.outputs.svt_sha }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ needs.prepare.outputs.source_repo }}
-          ref: ${{ needs.prepare.outputs.sha }}
-          path: source
-          persist-credentials: false
-      - name: Apply patches
-        shell: bash
-        run: bash scripts/apply-patches.sh source
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-      - uses: ZhongRuoyu/setup-llvm@v0
-        with:
-          llvm-version: 23
-      - uses: ilammy/setup-nasm@v1
-      - name: Install meson
-        run: python -m pip install meson
-      - uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/libavif-pgo/images
-          key: libavif-pgo-images-kodak-v1-windows
-      - name: Build
-        id: build
-        shell: pwsh
-        env:
-          MATRIX: ${{ needs.prepare.outputs.matrix_windows_x64 }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $failed = @()
-          $builtAny = $false
-          foreach ($e in ($env:MATRIX | ConvertFrom-Json).include) {
-            $env:NAME = $e.name
-            $env:ARCH_FLAGS = $e.arch
-            $env:BASE_OPT = $e.base
-            $env:LINK_OPT = $e.link
-            $env:FALLBACK_ARCH = $e.fallback
-            $env:BUILD_SKIPPED = ''
-            try {
-              & ./scripts/build-libavif.ps1
-              if ($env:BUILD_SKIPPED -eq '1') {
-                Write-Host "::notice::variant $($e.name) skipped (runner CPU unsupported)"
-              } else {
-                $builtAny = $true
-                Write-Host "built $($e.name)"
-              }
-            } catch {
-              Write-Host "::error::variant $($e.name) failed: $_"
-              $failed += $e.name
-            }
-          }
-          "built_any=$($builtAny.ToString().ToLower())" | Add-Content $env:GITHUB_OUTPUT
-          if ($failed.Count -gt 0) { exit 1 }
-      - name: Upload workflow artifacts
-        if: ${{ steps.build.outputs.built_any == 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: libavif-windows-x86-64
-          path: ${{ runner.temp }}/libavif-pgo/out/*/*/*
-          if-no-files-found: error
-      - name: Upload to release
-        if: ${{ inputs.publish_release && steps.build.outputs.built_any == 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP"/libavif-pgo/out/*/*/*.zip --clobber
-
-  build-windows-arm64:
-    name: Windows_arm64
-    needs: prepare
-    if: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.matrix_windows_arm64 != '' }}
-    runs-on: windows-11-arm
-    timeout-minutes: 240
-    env:
-      NAME: ""
-      PLATFORM_LABEL: Windows_arm64
-      ARCH_FLAGS: ""
-      FALLBACK_ARCH: ""
-      BASE_OPT: ""
-      LINK_OPT: ""
-      SOURCE: ${{ needs.prepare.outputs.source_repo }}@${{ needs.prepare.outputs.sha }}
-      AOM_PIN: ${{ needs.prepare.outputs.aom_sha }}
-      SVT_PIN: ${{ needs.prepare.outputs.svt_sha }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ needs.prepare.outputs.source_repo }}
-          ref: ${{ needs.prepare.outputs.sha }}
-          path: source
-          persist-credentials: false
-      - name: Apply patches
-        shell: bash
-        run: bash scripts/apply-patches.sh source
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: arm64
-      - uses: ZhongRuoyu/setup-llvm@v0
-        with:
-          llvm-version: 23
-      - name: Install meson
-        run: python -m pip install meson
-      - uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/libavif-pgo/images
-          key: libavif-pgo-images-kodak-v1-windows
-      - name: Build
-        id: build
-        shell: pwsh
-        env:
-          MATRIX: ${{ needs.prepare.outputs.matrix_windows_arm64 }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $failed = @()
-          $builtAny = $false
-          foreach ($e in ($env:MATRIX | ConvertFrom-Json).include) {
-            $env:NAME = $e.name
-            $env:ARCH_FLAGS = $e.arch
-            $env:BASE_OPT = $e.base
-            $env:LINK_OPT = $e.link
-            $env:FALLBACK_ARCH = $e.fallback
-            $env:BUILD_SKIPPED = ''
-            try {
-              & ./scripts/build-libavif.ps1
-              if ($env:BUILD_SKIPPED -eq '1') {
-                Write-Host "::notice::variant $($e.name) skipped (runner CPU unsupported)"
-              } else {
-                $builtAny = $true
-                Write-Host "built $($e.name)"
-              }
-            } catch {
-              Write-Host "::error::variant $($e.name) failed: $_"
-              $failed += $e.name
-            }
-          }
-          "built_any=$($builtAny.ToString().ToLower())" | Add-Content $env:GITHUB_OUTPUT
-          if ($failed.Count -gt 0) { exit 1 }
-      - name: Upload workflow artifacts
-        if: ${{ steps.build.outputs.built_any == 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: libavif-windows-arm64
-          path: ${{ runner.temp }}/libavif-pgo/out/*/*/*
-          if-no-files-found: error
-      - name: Upload to release
-        if: ${{ inputs.publish_release && steps.build.outputs.built_any == 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP"/libavif-pgo/out/*/*/*.zip --clobber

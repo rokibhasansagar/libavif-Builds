@@ -1,31 +1,27 @@
 # libavif Builds
 
-Prebuilt, PGO-optimized `avifenc`, `avifdec` and `avifgainmaputil` binaries of
-[libavif](https://github.com/AOMediaCodec/libavif), published as GitHub
-Releases.
+Prebuilt, PGO-optimized Linux x86-64 `avifenc`, `avifdec` and `avifgainmaputil`
+binaries of [libavif](https://github.com/AOMediaCodec/libavif), published as
+GitHub Releases.
 
 ## Downloads
 
 Pick the variant that matches your CPU. If you are unsure, use
-`x86-64-v3+znver2` on x86-64.
+`x86-64-v3+znver3`.
 
 | Platform | Architecture | Variant |
 | --- | --- | --- |
-| Windows | x86-64 | `icelake-server + znver5`, `znver2`, `x86-64-v3 + znver2` |
-| Windows | arm64 | `armv8.7-a+crypto+sm4+sha3+fp16+sve+sve2 + oryon-1` |
-| Linux | x86-64 | `icelake-server + znver5`, `znver2`, `x86-64-v3 + znver2` |
-| macOS | arm64 | `armv8.5-a+simd+crypto + apple-m3` |
+| Linux | x86-64 | `znver2`, `x86-64-v3 + znver3` |
 
-On x86-64, try `icelake-server+znver5` (AVX-512), then `znver2` (AVX2), then
-`x86-64-v3+znver2` (any AVX2 CPU). A build that crashes with an illegal
-instruction means the CPU lacks the required features.
+Try `znver2` first on AMD Zen 2+ CPUs, or `x86-64-v3+znver3` on any x86-64-v3
+(AVX2) CPU. A build that crashes with an illegal instruction means the CPU lacks
+the required features.
 
 Not every variant listed above is guaranteed to be present in a given release.
 Which builds are published depends on the GitHub Actions runner the workflow is
 assigned to: if that runner's CPU doesn't support a variant's required features,
-that variant is skipped and no file is uploaded. For example, a runner without
-`icelake-server` support produces no `icelake-server` build for that run. Check
-the release assets for what is actually available.
+that variant is skipped and no file is uploaded. Check the release assets for
+what is actually available.
 
 ## Patches
 

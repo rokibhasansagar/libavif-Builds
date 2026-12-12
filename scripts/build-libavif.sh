@@ -15,10 +15,12 @@ pgo_dir="$work/pgo"
 profdata="$pgo_dir/default.profdata"
 out_dir="$work_root/out/$PLATFORM_LABEL/$NAME"
 images="${PGO_IMAGES:-$work_root/images}"
-preset="4"
+max_parallel=2
 
 export CC="${CC:-clang}"
 export CXX="${CXX:-clang++}"
+
+declare -A job_pids=()
 
 cmake_args=(
     -G Ninja
@@ -46,7 +48,7 @@ require_toolchain() {
     command -v clang
     clang --version | head -n 1
     llvm-profdata --version | head -n 1
-    command -v ld.lld || command -v ld64.lld
+    command -v ld.lld
     cmake --version | head -n 1
     ninja --version
     version="$(clang -dumpversion)"
@@ -71,7 +73,8 @@ ensure_images() {
     git -C "$tmp" sparse-checkout set PhotoCD_PCD0992
     cp "$tmp"/PhotoCD_PCD0992/*.png "$images/"
     rm -rf "$tmp"
-    echo "fetched $(ls "$images" | wc -l) training images"
+    existing=("$images"/*.png)
+    echo "fetched ${#existing[@]} training images"
 }
 
 build_stage() {
@@ -100,17 +103,51 @@ probe() {
     esac
 }
 
-run_training() {
-    local rc=0
-    "$@" || rc=$?
+kill_active_jobs() {
+    if [ "${#job_pids[@]}" -gt 0 ]; then
+        kill "${!job_pids[@]}" 2>/dev/null || true
+        wait "${!job_pids[@]}" 2>/dev/null || true
+        job_pids=()
+    fi
+}
+
+reap_job() {
+    local rc=0 done_pid=""
+    wait -n -p done_pid || rc=$?
+    if [ -n "$done_pid" ]; then
+        unset "job_pids[$done_pid]"
+    fi
     if [ "$rc" -eq 132 ] || [ "$rc" -eq 4 ]; then
+        kill_active_jobs
         echo "::warning::runner CPU cannot execute '$NAME'; skipping this variant"
         if [ -n "${GITHUB_OUTPUT:-}" ]; then
             echo "skipped=true" >> "$GITHUB_OUTPUT"
         fi
         exit 77
     fi
-    return "$rc"
+    if [ "$rc" -ne 0 ]; then
+        kill_active_jobs
+        return "$rc"
+    fi
+}
+
+spawn_job() {
+    while [ "${#job_pids[@]}" -ge "$max_parallel" ]; do
+        reap_job
+    done
+    (
+        set -euo pipefail
+        "$@"
+    ) &
+    job_pids[$!]=1
+}
+
+run_encode_decode() {
+    local img="$1" avif="$2" png_out="$3"
+    shift 3
+    "$gen_dir/avifenc" --jobs 2 "$@" "$img" "$avif"
+    "$gen_dir/avifdec" --jobs 2 "$avif" "$png_out"
+    rm -f "$avif" "$png_out"
 }
 
 train_profile() {
@@ -122,15 +159,32 @@ train_profile() {
     fi
     rm -rf "$pgo_dir" "$work/train"
     mkdir -p "$pgo_dir" "$work/train"
+    trap kill_active_jobs INT TERM
     export LLVM_PROFILE_FILE="$pgo_dir/%p.profraw"
-    echo "profiling $NAME on ${#imgs[@]} images with preset $preset"
+    echo "profiling $NAME on ${#imgs[@]} images (svt & aom presets 3/2/1, --jobs 2, max $max_parallel parallel)"
     for img in "${imgs[@]}"; do
         stem="$work/train/$(basename "${img%.png}")"
-        run_training "$gen_dir/avifenc" -c svt -s "$preset" -q 60 -y 444 -d 10 "$img" "$stem-svt-444.avif"
-        run_training "$gen_dir/avifenc" -c aom -s 6 -q 60 -y 444 -d 10 "$img" "$stem-aom-444.avif"
-        run_training "$gen_dir/avifdec" "$stem-svt-444.avif" "$stem-svt-444.png"
-        run_training "$gen_dir/avifdec" "$stem-aom-444.avif" "$stem-aom-444.png"
+
+        # SVT-AV1-Tritium (presets 3/2/1, 10-bit max, 4:4:4 & 4:2:0; tune=3 active via patch 0004)
+        spawn_job run_encode_decode "$img" "$stem-svt-s3-444-d10.avif" "$stem-svt-s3-444-d10.png" \
+            -c svt -s 3 -q 45 -y 444 -d 10
+        spawn_job run_encode_decode "$img" "$stem-svt-s2-420-d10.avif" "$stem-svt-s2-420-d10.png" \
+            -c svt -s 2 -q 42 -y 420 -d 10
+        spawn_job run_encode_decode "$img" "$stem-svt-s1-444-d10.avif" "$stem-svt-s1-444-d10.png" \
+            -c svt -s 1 -q 40 -y 444 -d 10
+
+        # libaom (presets 3/2/1, 10/12-bit, 4:4:4 & 4:2:0, tune=iq)
+        spawn_job run_encode_decode "$img" "$stem-aom-s3-420-d10.avif" "$stem-aom-s3-420-d10.png" \
+            -c aom -s 3 -q 45 -y 420 -d 10 -a tune=iq
+        spawn_job run_encode_decode "$img" "$stem-aom-s2-444-d12.avif" "$stem-aom-s2-444-d12.png" \
+            -c aom -s 2 -q 42 -y 444 -d 12 -a tune=iq -a sb-size=64
+        spawn_job run_encode_decode "$img" "$stem-aom-s1-420-d12.avif" "$stem-aom-s1-420-d12.png" \
+            -c aom -s 1 -q 40 -y 420 -d 12 -a tune=iq -a enable-qm=1
     done
+    while [ "${#job_pids[@]}" -gt 0 ]; do
+        reap_job
+    done
+    trap - INT TERM
     unset LLVM_PROFILE_FILE
     rm -rf "$work/train"
 
@@ -143,11 +197,13 @@ train_profile() {
 }
 
 smoke_test() {
-    local img
+    local imgs=("$images"/*.png)
+    local img="${imgs[0]}"
     mkdir -p "$work/smoke"
-    img="$(ls "$images"/*.png | head -n 1)"
-    "$use_dir/avifenc" -c svt -s 10 -q 60 "$img" "$work/smoke/smoke.avif"
-    "$use_dir/avifdec" "$work/smoke/smoke.avif" "$work/smoke/smoke.png"
+    "$use_dir/avifenc" --jobs 2 -c svt -s 10 -q 60 "$img" "$work/smoke/smoke-svt.avif"
+    "$use_dir/avifdec" --jobs 2 "$work/smoke/smoke-svt.avif" "$work/smoke/smoke-svt.png"
+    "$use_dir/avifenc" --jobs 2 -c aom -s 8 -q 45 -a tune=iq "$img" "$work/smoke/smoke-aom.avif"
+    "$use_dir/avifdec" --jobs 2 "$work/smoke/smoke-aom.avif" "$work/smoke/smoke-aom.png"
     rm -rf "$work/smoke"
 }
 
